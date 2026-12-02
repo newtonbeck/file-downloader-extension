@@ -212,8 +212,8 @@ follows progress through `run.scanProgress`.
   `const X = {...} as const` plus a derived union.
 - TypeScript 6 no longer auto-includes every `@types` package, so the `chrome` globals are
   referenced explicitly in `src/vite-env.d.ts`.
-- Feature work goes on `feat/<slug>` branches merged by PR; commit subjects are Conventional
-  Commits (`feat:`, `chore(deps):`).
+- Trunk-based: commit and push straight to `main` — no feature branches, no PRs. Commit
+  subjects are Conventional Commits (`feat:`, `chore(deps):`).
 - Tailwind v4 via `@import "tailwindcss"` in `src/index.css` (the `tailwind.config.js` is a
   v3 leftover).
 - `noUnusedLocals`/`noUnusedParameters` are on, so `tsc -b` fails the build on dead bindings.
