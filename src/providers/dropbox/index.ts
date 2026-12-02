@@ -1,7 +1,7 @@
 import { providerError } from '../types'
 import type { EntryRef, Provider, ProviderCtx } from '../types'
 import type { DropboxFileRaw, DropboxFolderRaw } from './api-types'
-import { entryToRef, hrefToDownloadUrl, parseSharedFolderUrl } from './parse'
+import { entryToRef, HOSTS, hrefToDownloadUrl, parseSharedFolderUrl } from './parse'
 import { listAllEntries, resolveViaApi } from './protocol'
 
 function requireTab(ctx: ProviderCtx): number {
@@ -18,13 +18,36 @@ function requireTab(ctx: ProviderCtx): number {
 
 export const dropboxProvider: Provider = {
   id: 'dropbox',
+  label: 'Dropbox',
+  tabPatterns: ['https://www.dropbox.com/*'],
 
   // The primary download path hands Dropbox's own link to chrome.downloads, which follows the
   // redirect chain with the browser's cookies — no tab, no injection, no API call. The tab is
   // only needed for scanning, and for the fallback path when a file needs it.
   needsTabForDownload: false,
+  // generate_download_url is replayed from inside the page.
+  needsTabForFallback: true,
+
+  claimsUrl(url) {
+    try {
+      return HOSTS.has(new URL(url).hostname)
+    } catch {
+      return false
+    }
+  },
 
   matchUrl: parseSharedFolderUrl,
+
+  // One Dropbox session covers every shared link, so any Dropbox tab will do.
+  canServe(tabUrl) {
+    return tabUrl.startsWith('https://www.dropbox.com/')
+  },
+
+  // Dropbox serves the stored bytes untouched, so anything else is an interstitial or a
+  // truncation. Zero on either side means one of them did not report a size.
+  sizeMatches(expected, received) {
+    return expected <= 0 || received <= 0 || expected === received
+  },
 
   async listFolder(ctx, ref) {
     const tabId = requireTab(ctx)

@@ -24,6 +24,8 @@ export type ItemStatus = (typeof ItemStatus)[keyof typeof ItemStatus]
 
 export interface Run {
   id: string
+  /** Which provider scanned this run. Absent on runs stored before there was more than one. */
+  providerId?: string
   source: { url: string; rootName: string }
   /** Destination subfolder under the browser's Downloads directory. Already sanitized. */
   destination: string
@@ -38,6 +40,8 @@ export interface Run {
   /** User-facing reason for `blocked` / `paused`, or a fatal abort message. */
   message: string | null
   scanProgress: { folders: number; files: number } | null
+  /** Folders the scan found but the user is not allowed into, as display paths. */
+  skippedFolders?: string[]
   /** Whether we hid Chrome's download UI, so startup can restore it if we died with it off. */
   uiHidden: boolean
   startedAt: number

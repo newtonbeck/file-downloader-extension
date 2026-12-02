@@ -6,7 +6,7 @@ export function EmptyState() {
         Nothing queued yet
       </p>
       <p className="text-center">
-        Open a Dropbox shared folder in a tab, then scan it from here
+        Open a Dropbox shared folder or a PhotoShelter gallery in a tab, then scan it from here
       </p>
     </div>
   );

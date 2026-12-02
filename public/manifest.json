@@ -20,7 +20,8 @@
     "storage"
   ],
   "host_permissions": [
-    "https://www.dropbox.com/*"
+    "https://www.dropbox.com/*",
+    "https://*.photoshelter.com/*"
   ],
   "background": {
     "service_worker": "background.js"

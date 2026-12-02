@@ -1,6 +1,6 @@
-import { dropboxProvider } from '../providers/dropbox'
+import { matchAnyProvider, providerById } from '../providers'
 import { asProviderError } from '../providers/types'
-import type { EntryRef, FileRef, FolderRef } from '../providers/types'
+import type { EntryRef, FileRef, FolderRef, Provider } from '../providers/types'
 import { joinRelPath, sanitizeSegment, uniquifyRelPath } from '../shared/paths'
 import { ItemStatus, RunStatus } from '../types/queue'
 import type { ActiveProgress, QueueItem, Run, TreeNode } from '../types/queue'
@@ -23,8 +23,6 @@ import {
 } from './retry'
 import * as storage from './storage'
 import { ensureProviderTab } from './tabs'
-
-const provider = dropboxProvider
 
 export const WATCHDOG_ALARM = 'queue-watchdog'
 export const RETRY_ALARM = 'queue-retry'
@@ -52,7 +50,7 @@ async function persist(run: Run, items: QueueItem[]): Promise<void> {
 /**
  * Enter a stopped state, restoring anything global we had taken.
  *
- * A blocked run keeps its watchdog on purpose: that alarm is what lets it notice a Dropbox tab
+ * A blocked run keeps its watchdog on purpose: that alarm is what lets it notice a provider tab
  * reappearing without an `onUpdated` event, which is the only way an unattended run un-sticks
  * itself when the tab was already open.
  */
@@ -64,6 +62,14 @@ async function haltRun(run: Run, status: RunStatus, message: string | null): Pro
     run.uiHidden = false
   }
   if (status !== RunStatus.Blocked) await chrome.alarms.clear(WATCHDOG_ALARM)
+}
+
+function providerFor(run: Run): Provider {
+  return providerById(run.providerId)
+}
+
+function tabNeededMessage(provider: Provider): string {
+  return `Open the ${provider.label} folder in a tab to continue.`
 }
 
 function toFileRef(item: QueueItem): FileRef {
@@ -85,8 +91,10 @@ async function runTick(): Promise<void> {
   const run = await storage.loadRun()
   if (!run) return
 
+  const provider = providerFor(run)
+
   if (run.status === RunStatus.Blocked) {
-    const recovered = await ensureProviderTab(null)
+    const recovered = await ensureProviderTab(provider, run.source.url, null)
     if (recovered === null) return
     run.tabId = recovered
     run.status = RunStatus.Running
@@ -118,7 +126,7 @@ async function runTick(): Promise<void> {
     if (!active) {
       run.activeItemId = null
     } else {
-      const outcome = await settleActive(run, active)
+      const outcome = await settleActive(run, active, provider)
       if (outcome === 'in_progress') {
         await persist(run, items)
         return
@@ -153,13 +161,13 @@ async function runTick(): Promise<void> {
   }
 
   // The tab is only consulted when this particular resolution needs one, so an in-flight run
-  // does not stall the moment the user closes Dropbox.
+  // does not stall the moment the user closes the provider's tab.
   let tabId: number | null = null
-  if (provider.needsTabForDownload || next.useFallbackPath) {
-    tabId = await ensureProviderTab(run.tabId)
+  if (provider.needsTabForDownload || (next.useFallbackPath && provider.needsTabForFallback)) {
+    tabId = await ensureProviderTab(provider, run.source.url, run.tabId)
     if (tabId === null) {
       next.status = ItemStatus.Pending
-      await haltRun(run, RunStatus.Blocked, 'Open the Dropbox shared folder in a tab to continue.')
+      await haltRun(run, RunStatus.Blocked, tabNeededMessage(provider))
       run.tabId = null
       await persist(run, items)
       return
@@ -201,7 +209,7 @@ async function runTick(): Promise<void> {
 
 type SettleOutcome = 'in_progress' | 'settled' | 'aborted'
 
-async function settleActive(run: Run, item: QueueItem): Promise<SettleOutcome> {
+async function settleActive(run: Run, item: QueueItem, provider: Provider): Promise<SettleOutcome> {
   let downloadId = item.downloadId
   if (downloadId === null) {
     const orphan =
@@ -238,7 +246,7 @@ async function settleActive(run: Run, item: QueueItem): Promise<SettleOutcome> {
 
   if (download.state === 'complete') {
     // "complete" only means the transfer finished, not that it transferred the right thing.
-    if (item.sizeBytes > 0 && download.fileSize > 0 && download.fileSize !== item.sizeBytes) {
+    if (!provider.sizeMatches(item.sizeBytes, download.fileSize)) {
       item.error = `Expected ${item.sizeBytes} bytes, received ${download.fileSize}`
       await eraseDownload(download.id)
       applyDisposition(run, item, Disposition.SizeMismatch, item.error)
@@ -383,7 +391,11 @@ async function handleResolveFailure(
 async function finishRun(run: Run, items: QueueItem[]): Promise<void> {
   run.status = RunStatus.Done
   run.activeItemId = null
-  run.message = run.failedCount > 0 ? `${run.failedCount} file(s) could not be downloaded.` : null
+  const notes = [
+    run.failedCount > 0 ? `${run.failedCount} file(s) could not be downloaded.` : null,
+    skippedMessage(run.skippedFolders ?? []),
+  ].filter(Boolean)
+  run.message = notes.length > 0 ? notes.join(' ') : null
   await chrome.alarms.clear(WATCHDOG_ALARM)
   await chrome.alarms.clear(RETRY_ALARM)
   if (run.uiHidden) {
@@ -409,11 +421,14 @@ export async function scan(tabId: number): Promise<void> {
   }
 
   const tab = await chrome.tabs.get(tabId)
-  const match = provider.matchUrl(tab.url ?? '')
+  const match = matchAnyProvider(tab.url ?? '')
   if (!match.ok) throw new Error(match.reason)
+  if (!match.provider) throw new Error('Unsupported page.')
+  const provider = match.provider
 
   const run: Run = {
     id: crypto.randomUUID(),
+    providerId: provider.id,
     source: { url: tab.url ?? '', rootName: match.ref.name },
     destination: sanitizeSegment(match.ref.name),
     status: RunStatus.Scanning,
@@ -433,16 +448,26 @@ export async function scan(tabId: number): Promise<void> {
 
   // Deliberately not awaited: a 190-file walk outlives the message channel. The panel follows
   // along through run.scanProgress.
-  void walk(run, match.ref, tabId)
+  void walk(run, provider, match.ref, tabId)
 }
 
-async function walk(run: Run, root: FolderRef, tabId: number): Promise<void> {
+function skippedMessage(skipped: string[]): string | null {
+  if (skipped.length === 0) return null
+  const shown = skipped.slice(0, 3).map((path) => `“${path}”`).join(', ')
+  const more = skipped.length > 3 ? ` and ${skipped.length - 3} more` : ''
+  return `Skipped ${skipped.length} folder(s) you do not have access to: ${shown}${more}.`
+}
+
+async function walk(run: Run, provider: Provider, root: FolderRef, tabId: number): Promise<void> {
   const files: CollectedFile[] = []
+  const skipped: string[] = []
   try {
-    const tree = await walkFolder(run, root, tabId, [], files)
+    const tree = await walkFolder(run, provider, root, tabId, [], files, skipped)
 
     run.status = RunStatus.Scanned
     run.scanProgress = null
+    run.skippedFolders = skipped
+    run.message = skippedMessage(skipped)
     run.totals = {
       files: files.length,
       bytes: files.reduce((total, file) => total + file.ref.sizeBytes, 0),
@@ -465,10 +490,12 @@ async function walk(run: Run, root: FolderRef, tabId: number): Promise<void> {
 
 async function walkFolder(
   run: Run,
+  provider: Provider,
   ref: FolderRef,
   tabId: number,
   prefix: string[],
   sink: CollectedFile[],
+  skipped: string[],
 ): Promise<TreeNode[]> {
   const entries: EntryRef[] = await provider.listFolder({ tabId }, ref)
 
@@ -486,7 +513,16 @@ async function walkFolder(
       continue
     }
 
-    const children = await walkFolder(run, entry, tabId, [...prefix, entry.name], sink)
+    let children: TreeNode[]
+    try {
+      children = await walkFolder(run, provider, entry, tabId, [...prefix, entry.name], sink, skipped)
+    } catch (error) {
+      // Only a child can be skipped: refusing the folder the user asked for is an error, not an
+      // empty result. The provider sets `inaccessible` only when the session itself is fine.
+      if (!asProviderError(error)?.inaccessible) throw error
+      skipped.push([...prefix, entry.name].join('/'))
+      continue
+    }
     nodes.push({
       kind: 'folder',
       name: entry.name,
@@ -535,7 +571,7 @@ function toQueueItem(file: CollectedFile, index: number, taken: Set<string>): Qu
 export function startRun(destination: string): Promise<Run> {
   return serialize(async () => {
     const run = await storage.loadRun()
-    if (!run) throw new Error('Scan a Dropbox folder first.')
+    if (!run) throw new Error('Scan a folder first.')
 
     const items = await storage.loadItems()
     if (items.length === 0) throw new Error('That folder has no files to download.')
@@ -656,7 +692,7 @@ export function adoptTab(tabId: number): Promise<Run | null> {
     const run = await storage.loadRun()
     if (!run) return null
 
-    const resolved = await ensureProviderTab(tabId)
+    const resolved = await ensureProviderTab(providerFor(run), run.source.url, tabId)
     if (resolved === null) return run
 
     run.tabId = resolved
@@ -743,11 +779,12 @@ export async function restoreAfterStartup(): Promise<void> {
   await storage.saveRun(run)
 }
 
-/** A provider tab appeared; a blocked run can pick up where it left off. */
-export function onProviderTabReady(tabId: number): Promise<void> {
+/** A tab finished loading; if it can serve a blocked run, the run picks up where it left off. */
+export function onTabReady(tabId: number, url: string): Promise<void> {
   return serialize(async () => {
     const run = await storage.loadRun()
     if (!run || run.status !== RunStatus.Blocked) return
+    if (!providerFor(run).canServe(url, run.source.url)) return
 
     run.tabId = tabId
     run.status = RunStatus.Running

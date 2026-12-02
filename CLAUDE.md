@@ -12,8 +12,9 @@ scan a folder, press Start, close the panel, and it works through every file one
 starting the next download once the previous one finishes, retrying one that fails, and
 remembering progress across browser and service-worker restarts.
 
-Dropbox shared links (`/scl/fo/…`) are the first and only provider. The provider boundary (see
-Architecture below) exists so a second one can be added without touching the queue engine.
+Two providers exist: Dropbox shared links (`/scl/fo/…`) and PhotoShelter portals
+(`<name>.photoshelter.com` — a gallery, a collection, or Invited Galleries). The provider boundary
+(see Architecture below) keeps the queue engine ignorant of which one a file came from.
 
 Files land under the browser's Downloads directory — `chrome.downloads` rejects absolute paths,
 so an arbitrary destination is not possible; the user repoints Chrome's download location
@@ -24,6 +25,9 @@ folder is not implemented.
 **Status:** the Dropbox shared-folder path is built but has never been run against a real
 account — it has only been type-checked and linted. Until someone completes a real download,
 treat the Dropbox protocol details below as researched-and-implemented rather than proven.
+The PhotoShelter listing and download endpoints were reverse-engineered and exercised against a
+real signed-in portal (listing code run in the page; download URLs fetched for headers), but a
+full run through `chrome.downloads` has not happened yet.
 `public/icon*.png` are leftover placeholder art from the project this repo was rebuilt from;
 replace them before shipping.
 
@@ -117,10 +121,11 @@ Three storage keys: `run` (one object), `items` (the flat queue), `tree` (displa
 
 ### Providers
 
-Each provider is an adapter behind the interface in `src/providers/types.ts` — match a URL,
-list a folder (pagination drained internally), resolve one file's download URL — so the engine
-never branches on which provider a file came from. There is deliberately no registry module:
-one provider exists, so `engine.ts` imports it directly.
+Each provider is an adapter behind the interface in `src/providers/types.ts` — claim and match a
+URL, list a folder (pagination drained internally), resolve one file's download URL, say which
+tabs can serve a run, and judge whether a finished download is the right size — so the engine
+never branches on which provider a file came from. `src/providers/index.ts` holds the list;
+`run.providerId` records which one scanned the run (absent on old runs, which means Dropbox).
 
 Errors cross the seam as `ProviderError`, and **the engine branches on `retryable` / `needsTab` /
 `fatal`, never on `code`**.
@@ -154,6 +159,34 @@ Hard-won details, each of which will cost you a day if changed carelessly:
 - `PROTOCOL_CHANGED` and `INCOMPLETE_LISTING` are deliberately separate from every other error so
   "Dropbox changed and this tool is now lying to you" can never render as "3 files failed".
 
+### PhotoShelter
+
+Portals are LibrisPortal sites. Their private API is `psapi/v3` (listing) and `psapi/v4.0`
+(download), authenticated by the browser's session cookie **plus** a public per-site key that
+every page carries in `C2_CFG.customEnv` (`api_key` for v3, `api_key_v4` for v4). Listing runs
+in the tab; the v4 key is captured at scan time and stored on each file so downloads need no tab.
+
+- Endpoints: `mem/user/shares/` (Invited Galleries), `libris/root/children/` (needs `org_id`),
+  `collection/<C>/children`, `gallery/<G>/media` (needs `extend` for `file_name`/`file_size`).
+  Download is `v4.0/media/<id>/download?api_key=…&gallery_id=…[&collection_id=…]`.
+- **A gallery reached through a collection must be listed with that `collection_id`**, or it
+  answers 401 — access is granted via the parent. The download accepts it too.
+- Paging is `page`/`per_page`, reconciled against `Total` (`TotalChildren` on the root). The
+  shares endpoint ignores paging and returns everything every time, so children are de-duplicated
+  by id and the loop stops on reaching `Total`.
+- **Portals list galleries the user may not open.** A gallery with its own permissions
+  (`access_inherit: "f"`, `effective_mode: "permission"`) shows up in its parent's listing but
+  its media answers 401 `AcsPermErr`, while its siblings work. A signed-out session also answers
+  401, so on a refusal the injected function asks `mem/user/session` (401 only when signed out):
+  signed in → `inaccessible`, which the scan skips and reports; signed out → a hard error.
+  This looks like rate limiting in a HAR and is not.
+- **An empty gallery omits the list key entirely** and reports `Total: 0`. Only that exact pair
+  means empty; a missing list with any other count is `PROTOCOL_CHANGED`.
+- **Images are not byte-identical to the listing.** PhotoShelter re-embeds metadata on download
+  (measured +5 KB and −11 KB on 13 MB / 4 MB JPEGs; videos exact), so `sizeMatches` uses a ratio
+  that still rejects an error body saved under the file's name.
+- Custom-domain portals (`isCustomHost`) are not covered by `host_permissions`.
+
 ### The message protocol
 
 The worker's `onMessage` listener returns `true` on every branch and answers
@@ -163,7 +196,7 @@ follows progress through `run.scanProgress`.
 
 ## Conventions
 
-- **Injected functions live only in `src/providers/dropbox/injected.ts`.** Anything passed to
+- **Injected functions live only in `src/providers/<provider>/injected.ts`.** Anything passed to
   `executeScript({ func })` is serialized with `Function.prototype.toString()` and re-parsed in
   the page, so it must take every input as a parameter and reference nothing but its own locals
   and page globals. `import type` is fine (types are erased); importing a runtime value is not —

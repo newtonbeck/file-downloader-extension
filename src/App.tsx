@@ -52,11 +52,11 @@ function App() {
     if (suggested) setDestination((current) => current || suggested)
   }, [run?.destination])
 
-  // A blocked run is waiting for a Dropbox tab. The worker finds one on its own via its watchdog
-  // and tab events, but the panel already knows about this one — telling it is immediate.
+  // A blocked run is waiting for a provider tab. The worker finds one on its own via its watchdog
+  // and tab events, but the panel already knows about this one — telling it is immediate. The
+  // worker judges whether this tab can serve the run, so any tab is offered.
   useEffect(() => {
     if (status !== RunStatus.Blocked || tab.id === null) return
-    if (!tab.url.startsWith('https://www.dropbox.com/')) return
     void sendToWorker({ type: MessageType.SetTab, tabId: tab.id }).catch(() => undefined)
   }, [status, tab.id, tab.url])
 

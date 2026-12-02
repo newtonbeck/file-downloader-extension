@@ -1,7 +1,7 @@
 import type { EntryRef, MatchResult } from '../types'
 import type { DropboxFileRaw, DropboxFolderRaw, StrippedEntry } from './api-types'
 
-const HOSTS = new Set(['www.dropbox.com', 'dropbox.com'])
+export const HOSTS = new Set(['www.dropbox.com', 'dropbox.com'])
 
 function reject(reason: string): MatchResult {
   return { ok: false, reason }

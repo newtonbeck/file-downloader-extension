@@ -1,13 +1,12 @@
 import {
-  onProviderTabReady,
   onTabClosed,
+  onTabReady,
   restoreAfterStartup,
   RETRY_ALARM,
   tick,
   WATCHDOG_ALARM,
 } from './engine'
 import { registerRouter } from './router'
-import { isProviderUrl } from './tabs'
 
 /**
  * Every listener below is registered synchronously at the top level. That is not style: it is
@@ -50,7 +49,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 })
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status !== 'complete') return
-  if (!isProviderUrl(tab.url)) return
-  void onProviderTabReady(tabId)
+  if (changeInfo.status !== 'complete' || !tab.url) return
+  // Whether this tab is any use depends on the run (which provider, which PhotoShelter portal),
+  // so the engine decides; it bails out cheaply when nothing is blocked.
+  void onTabReady(tabId, tab.url)
 })

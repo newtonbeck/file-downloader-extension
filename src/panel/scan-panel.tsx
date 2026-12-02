@@ -1,6 +1,6 @@
 import { Button } from '../button'
 import { EmptyState } from '../empty-state'
-import { parseSharedFolderUrl } from '../providers/dropbox/parse'
+import { matchAnyProvider } from '../providers'
 import type { ActiveTab } from './use-run-state'
 
 interface Props {
@@ -12,7 +12,7 @@ interface Props {
 export function ScanPanel({ tab, busy, onScan }: Props) {
   // Chrome only exposes tab.url for hosts we hold permission for, so an empty url usually means
   // "some other site" rather than a genuinely blank tab.
-  const match = tab.url ? parseSharedFolderUrl(tab.url) : null
+  const match = tab.url ? matchAnyProvider(tab.url) : null
 
   if (!match || !match.ok) {
     return (
